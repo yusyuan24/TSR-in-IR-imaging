@@ -1,6 +1,6 @@
 """
 TSR (Thermographic Signal Reconstruction) for the cuff-release IR experiment.
-Registration by the two triangle labels + background drift
+Merged version: registration by the two triangle labels + background drift
 correction + TSR + contrast curves over the 100 frames after release.
 
     python -m pip install numpy scipy matplotlib opencv-python
@@ -36,6 +36,8 @@ SHOW_AT       = [2, 5, 10, 20, 40, 70, 95]   # frames after release to display
 ARM_POLYGON   = [(110, 6), (205, 6), (290, 165), (300, 215), (262, 215), (150, 75)]
 MOTION_LIMIT  = 0.22   # mean absolute difference (pixel value) from the reference frame
 OUT = Path("Output/tsr_analysis")
+COMPARE_ORDERS = [3, 4, 5]   # polynomial orders in the comparison table
+SMOOTH_SIGMA   = 1.0         # Gaussian smoothing (pixels), applied equally to every image
 
 
 # ----------------------------- 0. load ---------------------------------------
@@ -215,6 +217,54 @@ def cnr(stack, rt, rb):
     return np.abs(a.mean(axis=(1, 2)) - b.mean(axis=(1, 2))) / np.maximum(noise, 1e-12)   # NaN stays NaN
 
 
+def compare(cube, ok, rt, rb):
+    """CNR of the original IR, TSR reconstruction and derivatives for several
+    polynomial orders, without and with the same spatial smoothing."""
+    good = np.flatnonzero(ok)
+    usable = ok.copy()
+    usable[:good[0] + 5] = False             # same rule as the main result:
+    usable[good[-1] - 4:] = False            # ignore 5 frames at each end
+
+    def summary(stack, sigma):
+        if sigma:
+            stack = ndimage.gaussian_filter(stack, sigma=(0, sigma, sigma))
+        c = np.where(usable, cnr(stack, rt, rb), np.nan)
+        return float(np.nanmedian(c)), float(np.nanmax(c)), int(np.nanargmax(c)) + 1
+
+    rows = []
+    for sigma in (0.0, SMOOTH_SIGMA):
+        ir = summary(cube, sigma)            # does not depend on the order
+        for order in COMPARE_ORDERS:
+            _, rec, d1, d2 = tsr(cube, order, ok)
+            for name, res in (("Original IR", ir),
+                              ("TSR reconstructed", summary(np.exp(rec), sigma)),
+                              ("1st derivative", summary(d1, sigma)),
+                              ("2nd derivative", summary(d2, sigma))):
+                rows.append((sigma, order, name) + res)
+
+    with open(OUT / "comparison.csv", "w", newline="", encoding="utf-8-sig") as f:
+        w = csv.writer(f)
+        w.writerow(["smoothing_sigma", "order", "image", "median_CNR", "best_CNR", "best_frame_after_release"])
+        for r in rows:
+            w.writerow([r[0], r[1], r[2], f"{r[3]:.3f}", f"{r[4]:.3f}", r[5]])
+    print("\nsmoothing order  image               median CNR  best CNR (frame)")
+    for r in rows:
+        print(f"{r[0]:9.1f} {r[1]:5d}  {r[2]:18s} {r[3]:10.2f} {r[4]:9.2f} ({r[5]})")
+
+    names = ["Original IR", "TSR reconstructed", "1st derivative", "2nd derivative"]
+    fig, ax = plt.subplots(1, 2, figsize=(13, 4.5), sharey=True)
+    for a, sigma in zip(ax, (0.0, SMOOTH_SIGMA)):
+        for j, order in enumerate(COMPARE_ORDERS):
+            vals = [next(r[3] for r in rows if r[:3] == (sigma, order, n)) for n in names]
+            bars = a.bar(np.arange(4) + (j - 1) * 0.27, vals, 0.25, label=f"order {order}")
+            a.bar_label(bars, fmt="%.1f", fontsize=8)
+        a.set_xticks(np.arange(4), ["Original IR", "TSR\nreconstructed", "1st\nderivative", "2nd\nderivative"])
+        a.set_title("no smoothing" if not sigma else f"Gaussian smoothing, sigma = {sigma:g} px")
+    ax[0].set_ylabel("Median CNR"); ax[0].legend()
+    fig.tight_layout()
+    fig.savefig(OUT / "5_comparison.png", dpi=150)
+
+
 def pick_boxes(img, mask, names):
     lo, hi = np.percentile(img[mask], [2, 99])
     boxes = []
@@ -362,6 +412,7 @@ def main():
 
     # moved frames are blanked in every image and contrast curve
     raw_cube = cube.copy()
+    compare(raw_cube, ok, rt, rb)
     for stack in (cube, rec, d1, d2):
         stack[~ok] = np.nan
     good = np.flatnonzero(ok) + 1
