@@ -15,9 +15,6 @@ STEP      = 1        # 1 = every frame
 SCALE     = 3        # 320x240 -> 960x720
 VMIN, VMAX = None, None   # colour range in pixel values; None = automatic
 RELEASE   = 1400     # ASSUMED cuff release frame, shown as a label; None = no label
-USE_REGISTRATION = False  # True = use the alignment saved by tsr_analysis.py
-WARPS = "tsr_output_reg/warps_ref1850.npz"
-
 
 def open_envi(path):
     hdr = Path(path + ".hdr").read_text(errors="ignore").lower()
@@ -40,7 +37,6 @@ def main():
     sample = np.asarray(data[::max(N // 100, 1)])
     vmin = VMIN if VMIN is not None else float(np.percentile(sample, 1))
     vmax = VMAX if VMAX is not None else float(np.percentile(sample, 99.5))
-    M = np.load(WARPS)["M"] if USE_REGISTRATION else None
 
     w, h, bar = W * SCALE, H * SCALE, 110
     out = cv2.VideoWriter(OUT_FILE, cv2.VideoWriter_fourcc(*"mp4v"), FPS, (w + bar, h))
@@ -57,10 +53,6 @@ def main():
 
     for i in range(0, N, STEP):
         f = np.float32(data[i])
-        if M is not None:
-            f = cv2.warpAffine(f, np.float32(M[i]), (W, H),
-                               flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
-                               borderMode=cv2.BORDER_REPLICATE)
         g = (np.clip((f - vmin) / (vmax - vmin), 0, 1) * 255).astype(np.uint8)
         img = cv2.resize(cv2.applyColorMap(g, cv2.COLORMAP_INFERNO), (w, h),
                          interpolation=cv2.INTER_NEAREST)
